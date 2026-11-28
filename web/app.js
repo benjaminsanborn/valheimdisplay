@@ -2496,6 +2496,21 @@ async function init() {
     applyNight();
   };
   $('weather').onclick = cycleWeather;
+  // every label and marker over the 3D world on or off (the minimap keeps its own)
+  const setLabels = (on) => {
+    document.body.classList.toggle('nolabels', !on);
+    $('labelsBtn').classList.toggle('off', !on);
+    $('labelsBtn').title = on ? 'Hide labels' : 'Show labels';
+    labelKey = '';
+  };
+  setLabels(new URLSearchParams(location.search).get('labels') !== '0');
+  $('labelsBtn').onclick = () => {
+    const on = document.body.classList.contains('nolabels');
+    const u = new URL(location.href);
+    if (on) u.searchParams.delete('labels'); else u.searchParams.set('labels', '0');
+    history.replaceState(null, '', u);
+    setLabels(on);
+  };
   setupHuginn();
   $('hud').onclick = (e) => {
     e.stopPropagation();
@@ -2574,7 +2589,7 @@ function loop(now) {
   renderer.render(scene, view());
   // labels only move when the camera, timeline or globe does
   const key = view().matrixWorld.elements.join() + camera.zoom + raven.fov + regionDay() + document.body.className + innerWidth + innerHeight;
-  if (key !== labelKey) { labelKey = key; updateLabels(); updateMarkers(); }
+  if (key !== labelKey && !document.body.classList.contains('nolabels')) { labelKey = key; updateLabels(); updateMarkers(); }
 }
 setFrustum();
 init();

@@ -43,7 +43,11 @@
   body.big #timeline { display: none !important; }
   #night { position: fixed; top: 16px; right: 16px; width: 40px; height: 40px; border-radius: 50%; z-index: 4;
     border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 18px; cursor: pointer; }
-  #night:hover, #weather:hover { border-color: var(--accent); }
+  #night:hover, #weather:hover, #labelsBtn:hover { border-color: var(--accent); }
+  #labelsBtn { position: fixed; top: 16px; right: 112px; width: 40px; height: 40px; border-radius: 50%; z-index: 4;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 14px; font-weight: 600; cursor: pointer; }
+  #labelsBtn.off { color: var(--muted); text-decoration: line-through; }
+  body.nolabels #labels, body.nolabels #marks3d { display: none; }
   #weather { position: fixed; top: 16px; right: 64px; width: 40px; height: 40px; border-radius: 50%; z-index: 4;
     border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 18px; cursor: pointer; }
   #flybox { position: fixed; left: 16px; bottom: 16px; z-index: 4; display: none; width: 230px;
@@ -232,6 +236,7 @@
 <div id="panel"></div>
 <button id="night" title="Night">&#9790;</button>
 <button id="weather" title="Weather">&#9729;&#xFE0E;</button>
+<button id="labelsBtn" title="Hide labels">Aa</button>
 <div id="flybox">
   <b>Huginn</b><span class="sub"> · flying as Odin's raven</span>
   <button id="gyro" title="Look around by moving the phone">Gyro</button>
