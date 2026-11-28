@@ -1,6 +1,6 @@
 // Weather for the viewer: each place gets weather that fits its biome, picked per day so the
-// timelapse sees it change. It's shown through light, fog and tint (no particles); mist is a few dozen
-// soft billboards over the place; fog uses three's linear fog.
+// timelapse sees it change. It's shown through light, fog and tint (no particles); the mist itself is
+// the viewer's volumetric air; fog here uses three's linear fog.
 import * as THREE from 'three';
 
 // what each biome can have, with weights (loosely after the game's own weather tables)
@@ -58,67 +58,21 @@ export function pickWeather(biome, slug, date) {
   return opts[0][0];
 }
 
-function cloudTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const g = c.getContext('2d');
-  for (let i = 0; i < 26; i++) {
-    const a = Math.random() * Math.PI * 2, r = Math.random() * 60;
-    const x = 128 + Math.cos(a) * r, y = 128 + Math.sin(a) * r * 0.7, s = 40 + Math.random() * 50;
-    const grad = g.createRadialGradient(x, y, 0, x, y, s);
-    grad.addColorStop(0, 'rgba(255,255,255,0.22)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 256, 256);
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-export function createWeather(scene, nightU, scale = 1) {
-  const group = new THREE.Group();
-  scene.add(group);
+export function createWeather(scene) {
   const fog = new THREE.Fog(0xffffff, 1e6, 1e6 + 1);
   scene.fog = fog;
-  const mist = { group: new THREE.Group(), sprites: [], tex: null, bounds: null };
-  group.add(mist.group);
-
   const w = { key: null, p: params(null), flash: 0, nextFlash: 4, flashAt: -10, fogColor: new THREE.Color(), fogStrength: 0 };
 
-  function setRegion(T, waterLevel) {
-    mist.group.clear();
-    mist.sprites = [];
-    mist.tex = mist.tex || cloudTexture();
-    mist.bounds = { x0: T.cx - T.W / 2, z0: T.cz - T.D / 2, W: T.W, D: T.D };
-    const mat = new THREE.SpriteMaterial({ map: mist.tex, transparent: true, depthWrite: false, fog: false });
-    for (let i = 0; i < Math.round(70 * scale); i++) {
-      const s = new THREE.Sprite(mat.clone());
-      const x = mist.bounds.x0 + Math.random() * T.W, z = mist.bounds.z0 + Math.random() * T.D;
-      s.position.set(x, 0, z);
-      s.userData = { lift: 1.5 + Math.random() * 5, k: 0.5 + Math.random() * 0.5, sample: T.sample, water: waterLevel, phase: Math.random() * 6 };
-      s.scale.setScalar(28 + Math.random() * 34);
-      s.renderOrder = 3;
-      mist.group.add(s);
-      mist.sprites.push(s);
-    }
-    set(w.key);
-  }
+  function setRegion() { set(w.key); }
 
   function set(key) {
     w.key = key;
     const p = w.p = params(key);
-    mist.group.visible = p.mist > 0;
-    const mc = new THREE.Color(p.mistColor);
-    mist.sprites.forEach((s, i) => {
-      s.visible = i < mist.sprites.length * p.mist;
-      s.material.color.copy(mc);
-    });
     w.fogStrength = p.fog ? p.fog[1] : 0;
     if (p.fog) w.fogColor.set(p.fog[0]);
   }
 
-  // per frame: place fog around the view, drift the mist, lightning
+  // per frame: place fog around the view, lightning
   function update(t, dt, camera, target, orthoSize) {
     const persp = camera.isPerspectiveCamera;   // Huginn's raven: fog by distance from the eye
     const hh = persp ? 0 : orthoSize / camera.zoom;
@@ -133,19 +87,6 @@ export function createWeather(scene, nightU, scale = 1) {
       fog.far = fog.near + len;
     } else {
       fog.near = 1e6; fog.far = 1e6 + 1;
-    }
-    // mist drifts with the wind and wraps around the place
-    if (mist.group.visible && mist.bounds) {
-      const { x0, z0, W, D: Dd } = mist.bounds;
-      const op = 0.32 * (nightU.value ? 0.6 : 1);
-      for (const sp of mist.sprites) {
-        if (!sp.visible) continue;
-        const ud = sp.userData;
-        sp.position.x = x0 + ((((sp.position.x - x0) + w.p.wind[0] * 0.35 * ud.k * dt) % W) + W) % W;
-        sp.position.z = z0 + ((((sp.position.z - z0) + w.p.wind[1] * 0.35 * ud.k * dt) % Dd) + Dd) % Dd;
-        sp.position.y = Math.max(ud.sample(sp.position.x, sp.position.z), ud.water) + ud.lift;
-        sp.material.opacity = op * (0.75 + 0.25 * Math.sin(t * 0.2 + ud.phase));
-      }
     }
     // lightning: a double flash every 5-17 s
     w.flash = 0;

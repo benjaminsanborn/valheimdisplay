@@ -80,7 +80,7 @@ const AIR = {
   vfOrigin: { value: new THREE.Vector2() },      // the scene origin in world (x, z)
   vfLight: { value: new THREE.Vector3(1, 1, 1) },
   // wisp torches near the eye (scene x, y, z): each clears the mist around it and glows
-  vfWisp: { value: Array.from({ length: MOBILE ? 8 : 24 }, () => new THREE.Vector4()) },
+  vfWisp: { value: Array.from({ length: MOBILE ? 4 : 8 }, () => new THREE.Vector4()) },
   vfWispN: { value: 0 },
   vfGlow: { value: 0.35 },
   vfTime: { value: 0 },      // seconds, for the snowstorms' drift
@@ -88,12 +88,13 @@ const AIR = {
   // meadows that's a few dozen metres, not the 700 the tallest fog bank needs.
   vfTopMax: { value: 700 },
 };
-const AIR_STEPS = MOBILE ? 10 : 20;
-const MAX_WISPS = MOBILE ? 8 : 24;
+const AIR_STEPS = MOBILE ? 3 : 5;
+const MAX_WISPS = MOBILE ? 4 : 8;
 const WISP_R = 24;   // how far a wisp torch pushes the mist back, in metres (the game's own reach)
-// the air's shader code: its uniforms, and the march through it (airFog). Alpha-tested foliage (grass,
-// leaf cards) layers many surfaces over each pixel, so it marches per vertex instead (AIR_VERTEX) and
-// the fragments only apply the result: the fog barely changes across a blade or a leaf.
+// the air's shader code: its uniforms, and the march through it (airFog). It's kept cheap: a handful of
+// samples along each ray, no noise, and the torches' clearings worked out once per ray rather than
+// per sample. Alpha-tested foliage (grass, leaf cards) layers many surfaces over each pixel, so it
+// marches per vertex instead (AIR_VERTEX) and the fragments only apply the result.
 const AIR_UNIFORMS = `
   uniform float vfOn; uniform sampler2D vfColor; uniform sampler2D vfTop; uniform vec2 vfOrigin; uniform vec3 vfLight; uniform float vfTopMax;
   uniform vec4 vfWisp[${MAX_WISPS}]; uniform int vfWispN; uniform float vfGlow; uniform sampler2D vfMask;
@@ -101,25 +102,9 @@ const AIR_UNIFORMS = `
 `;
 const AIR_MARCH = `
   uniform float vfTime;
-  float vfHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-  float vfNoise(vec3 x) {
-    vec3 i = floor(x), f = fract(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(vfHash(i), vfHash(i + vec3(1, 0, 0)), f.x), mix(vfHash(i + vec3(0, 1, 0)), vfHash(i + vec3(1, 1, 0)), f.x), f.y),
-               mix(mix(vfHash(i + vec3(0, 0, 1)), vfHash(i + vec3(1, 0, 1)), f.x), mix(vfHash(i + vec3(0, 1, 1)), vfHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
-  }
-  // a snowstorm: clouds of blown snow racing over the mountains, coming and going in gusts
-  float vfStorm(vec3 p, float dt) {
-    vec3 w = vec3(p.x + vfOrigin.x, p.y, vfOrigin.y - p.z);
-    vec3 q = w * vec3(0.012, 0.03, 0.012) + vec3(-vfTime * 0.3, vfTime * 0.04, -vfTime * 0.1);
-    float n = vfNoise(q) * 0.6 + vfNoise(q * 2.4 + 7.1) * 0.4;
-    float gust = 0.5 + 0.5 * sin(vfTime * 0.35 + w.x * 0.0025 + w.z * 0.0017);
-    // marching in long steps the gusts would only be grain: far off, a storm is an even haze
-    return mix(smoothstep(0.35, 0.75, n), 0.3, smoothstep(25.0, 90.0, dt)) * (0.35 + 0.65 * gust);
-  }
   float airT = 1.0;   // how much of what's behind shows through, from the last airFog
   vec3 airFog(vec3 col, vec3 wp) {
-    const float TOP_MAX = 700.0, R = 10500.0;
+    const float TOP_MAX = 700.0;
     vec3 ro = cameraPosition;
     // overhead (orthographic): every line of sight runs along the view direction
     if (isOrthographic) ro = wp + vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]) * 1500.0;
@@ -131,66 +116,48 @@ const AIR_MARCH = `
     if (ro.y > vfTopMax) { if (rd.y > -1e-4) return col; t0 = (ro.y - vfTopMax) / -rd.y; }
     if (rd.y > 1e-4) t1 = min(len, (vfTopMax - ro.y) / rd.y);
     if (t1 <= t0) return col;
-    // a sample every ~10 m of fog crossed, up to AIR_STEPS: the grass and trees close by need only a few
-    int n = clamp(int(ceil((t1 - t0) / 10.0)), 3, ${AIR_STEPS});
+    int n = clamp(int(ceil((t1 - t0) / 30.0)), 2, ${AIR_STEPS});
     float dt = (t1 - t0) / float(n);
-    // interleaved gradient noise: offsets that vary smoothly across neighbouring pixels read as an even
-    // dither, where white noise would show as grain in dense fog
     #ifdef AIR_VS
       float jitter = 0.5;
     #else
       float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     #endif
-    // which wisp torches' bubbles this ray passes through at all (most rays: none)
-    int hit = 0;
+    // the wisp torches' clearings, once per ray: how much of the fogged stretch runs inside one, and a
+    // faint glow where the ray crosses a bubble's surface so its edge reads as an outline
+    float inside = 0.0, rim = 0.0;
     for (int j = 0; j < ${MAX_WISPS}; j++) {
       if (j >= vfWispN) break;
       vec3 oc = ro - vfWisp[j].xyz;
       float b = dot(oc, rd), hh = b * b - dot(oc, oc) + ${WISP_R}.0 * ${WISP_R}.0;
-      if (hh > 0.0 && -b + sqrt(hh) > t0 && -b - sqrt(hh) < t1) hit |= 1 << j;
+      if (hh <= 0.0) continue;
+      float sq = sqrt(hh), ia = -b - sq, ib = -b + sq;
+      inside += max(0.0, min(t1, ib) - max(t0, ia));
+      float w = clamp(${WISP_R}.0 / max(sq, 0.5) - 1.6, 0.0, 6.0);   // only near the edge
+      if (ia > t0 && ia < t1) rim += w;
+      if (ib > t0 && ib < t1) rim += w;
     }
-    float T = 1.0; vec3 acc = vec3(0.0), em = vec3(0.0);
+    float keep = 1.0 - clamp(inside / (t1 - t0), 0.0, 1.0);
+    float T = 1.0; vec3 acc = vec3(0.0); float dsum = 0.0;
     for (int i = 0; i < ${AIR_STEPS}; i++) {
       if (i >= n) break;
-      float ta = t0 + float(i) * dt, tb = ta + dt;
       vec3 p = ro + rd * (t0 + (float(i) + jitter) * dt);
       vec2 uv = airUV(p);
       vec3 sh = textureLod(vfTop, uv, 0.0).rgb;    // top, snowstorm, how gradually it thins
       float h = clamp((sh.r * TOP_MAX - p.y) / max(6.0, sh.b * 300.0), 0.0, 1.0);
       if (h <= 0.0) continue;                      // above the fog here
       vec4 c = textureLod(vfColor, uv, 0.0);
-      float d = c.a * 0.03 * h;
-      vec3 fc = c.rgb;
-      if (sh.g > 0.02 && h > 0.0) {
-        float ds = vfStorm(p, dt) * sh.g * h * 0.03;
-        fc = (fc * d + vec3(0.93, 0.95, 1.0) * ds) / max(d + ds, 1e-6);
-        d += ds;
-      }
-      if (d > 0.0 && hit != 0) {
-        // each wisp torch clears a sphere of the mist: where this step of the ray runs inside one is
-        // found exactly (the samples are metres apart), so its edge is sharp. Its surface, where the mist
-        // stops, glows faintly, brightest where the ray grazes it, so the bubble reads as an outline.
-        float inside = 0.0, rim = 0.0;
-        for (int j = 0; j < ${MAX_WISPS}; j++) {
-          if (j >= vfWispN) break;
-          if ((hit & (1 << j)) == 0) continue;
-          vec3 oc = ro - vfWisp[j].xyz;
-          float b = dot(oc, rd), hh = b * b - dot(oc, oc) + ${WISP_R}.0 * ${WISP_R}.0;
-          float sq = sqrt(hh), ia = -b - sq, ib = -b + sq;
-          inside = max(inside, max(0.0, min(tb, ib) - max(ta, ia)));
-          float w = min(${WISP_R}.0 / max(sq, 0.5), 8.0);
-          if (ia >= ta && ia < tb) rim += w;
-          if (ib >= ta && ib < tb) rim += w;
-        }
-        em += T * vec3(0.55, 0.8, 1.0) * rim * min(d * 60.0, 1.0) * (0.12 + 0.2 * vfGlow);
-        d *= 1.0 - inside / dt;
-      }
+      float d = c.a * 0.03 * h, ds = sh.g * h * 0.012;   // a snowstorm: an even white haze
+      vec3 fc = (c.rgb * d + vec3(0.93, 0.95, 1.0) * ds) / max(d + ds, 1e-6);
+      d = (d + ds) * keep;
+      dsum += d;
       float a = 1.0 - exp(-d * dt);
       acc += T * a * fc;
       T *= 1.0 - a;
       if (T < 0.01) break;
     }
     airT = T;
+    vec3 em = vec3(0.55, 0.8, 1.0) * rim * (0.4 + 0.6 * T) * min(dsum / float(n) * 60.0, 1.0) * (0.12 + 0.2 * vfGlow);
     return col * T + acc * vfLight + em;
   }
 `;
@@ -279,8 +246,8 @@ const skyDome = new THREE.Mesh(new THREE.SphereGeometry(5000, 32, 16), new THREE
       if (vfOn > 0.5) {
         vec3 dir = normalize(vFogWorld - cameraPosition), hit = vFogWorld;
         float past = 0.0, j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        for (int i = 1; i <= ${MOBILE ? 40 : 80}; i++) {
-          vec3 q = cameraPosition + dir * ((float(i) - j) * ${MOBILE ? 125 : 62.5});
+        for (int i = 1; i <= ${MOBILE ? 12 : 20}; i++) {
+          vec3 q = cameraPosition + dir * ((float(i) - j) * ${MOBILE ? 400 : 250}.0);
           if (q.y > 900.0) break;
           float k = airPast(q);
           if (k > past) { past = k; hit = q; }
@@ -311,7 +278,7 @@ const timeUniform = { value: 0 };
 const nightUniform = { value: 0 };
 const overcastUniform = { value: 0 };
 const windUniform = { value: 1 };
-const weather = createWeather(scene, nightUniform, MOBILE ? 0.5 : 1);
+const weather = createWeather(scene);
 // 'auto' = picked for the place's biome and the day; or a WEATHER key; or 'off'
 let weatherMode = new URLSearchParams(location.search).get('weather') || 'auto';
 const texLoader = new THREE.TextureLoader();
@@ -1763,7 +1730,7 @@ function updateWisps(now) {
   for (const w of all) {
     if (w[3] > d) continue;
     const x = w[0] - cx, z = cz - w[2], dist = Math.hypot(x - e.x, z - e.z);
-    if (dist < 700) near.push([dist, x, w[1], z]);
+    if (dist < 400) near.push([dist, x, w[1], z]);
   }
   near.sort((a, b) => a[0] - b[0]);
   const n = Math.min(MAX_WISPS, near.length);
