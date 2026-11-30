@@ -2402,7 +2402,8 @@ function buildGlobe() {
     placePoi(el, L);
     mk.appendChild(el);
   }
-  // torches and campfires out in the wild; torches close together are joined into lit trails
+  // wisp torches and campfires out in the wild; wisp torches close together are joined into lit trails
+  // (ordinary torches are left off: there are too many to read)
   const lights = index.lights || [];
   if (lights.length || index.wisps?.length) {
     const R = index.radius, NS = 'http://www.w3.org/2000/svg';
@@ -2422,6 +2423,7 @@ function buildGlobe() {
     for (const [a, b] of index.trails || []) {
       const line = document.createElementNS(NS, 'line');
       const A = lights[a], B = lights[b];
+      if (A.kind !== 'wisp' || B.kind !== 'wisp') continue;
       line.setAttribute('x1', A.x); line.setAttribute('y1', -A.z);
       line.setAttribute('x2', B.x); line.setAttribute('y2', -B.z);
       line.setAttribute('class', A.kind === 'wisp' && B.kind === 'wisp' ? 'wisp' : '');
@@ -2431,6 +2433,7 @@ function buildGlobe() {
     mk.before(svg);
     const TITLE = { wisp: 'Wisp torch', torch: 'Torch', fire: 'Campfire' };
     for (const L of lights) {
+      if (L.kind === 'torch') continue;
       const el = document.createElement('div');
       el.className = `lt ${L.kind}`;
       el.title = TITLE[L.kind];
@@ -2452,14 +2455,6 @@ function buildGlobe() {
     el.dataset.found = b.found;
     el.innerHTML = `<i>\u{1F6CF}\uFE0F</i><span>${b.names.length > 1 ? `Beds: ${b.names.map(esc).join(', ')}` : `${esc(b.names[0])}'s bed`}</span>`;
     placePoi(el, b);
-    mk.appendChild(el);
-  }
-  for (const g of index.graves || []) {
-    const el = document.createElement('div');
-    el.className = 'poi grave';
-    el.dataset.found = g.found;
-    el.innerHTML = `<i>\u271D</i><span>${esc(g.name)}'s grave${g.day != null ? ` \u00b7 died day ${g.day}` : ''}</span>`;
-    placePoi(el, g);
     mk.appendChild(el);
   }
   mk.querySelectorAll('.poi').forEach((el) => {
